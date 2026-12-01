@@ -9,6 +9,13 @@
 <title>Cotizador de Estructuras — Tonka Solar</title>
 <!-- ==========================================================
      Cotizador Tonka Solar
+     Versión: 4.4
+     Fecha:   2026-11-30
+     Cambios: MP70/MP80: plano único de la mesa (mpPiezas). La regla de
+              patas y correas vive en un solo lugar; BOM, layout, tarjeta
+              y textos del PDF leen del plano en vez de recalcular.
+              Sin cambios de resultados (verificado contra v4.3).
+     ----------------------------------------------------------
      Versión: 4.3
      Fecha:   2026-11-02
      Cambios: Monopanel Vertical: patas, morsetas y riendas por mesa
@@ -452,7 +459,7 @@ body{font-family:'Montserrat',sans-serif;background:var(--bg);color:var(--text);
         <div class="card-title">Referencia</div>
         <div id="ref-card" style="font-size:12px;color:var(--text-muted)"></div>
       </div>
-      <div style="text-align:right;font-size:10px;color:var(--gray);margin-top:6px;opacity:0.7">Cotizador v4.3</div>
+      <div style="text-align:right;font-size:10px;color:var(--gray);margin-top:6px;opacity:0.7">Cotizador v4.4</div>
     </div>
     <!-- COL 3: CONFIGS -->
     <div>
@@ -935,11 +942,11 @@ function updateRefCard(structType){
   }
   if(isMP){
     el.innerHTML=
-      row('Entre patas','2008 mm')+
+      row('Entre patas',`${MP_PATA_SPACING} mm`)+
       row('Correa interna','2000 mm')+
-      row('Correas extremo','2000 / 2200 / 2400 / 2600 mm')+
-      row('Zona interf. (±)','±65 mm',true)+
-      rowLast('Tolerancia borde','40 mm');
+      row('Correas extremo',`${MP_CORREA_LENS.join(' / ')} mm`)+
+      row('Zona interf. (±)',`±${MP_PATA_HALF} mm`,true)+
+      rowLast('Tolerancia borde',`${MP_EDGE_MIN} mm`);
     return;
   }
   // MPC / T54
@@ -1377,15 +1384,54 @@ function score(c){
 // - Panel edge min 40mm from correa edge (20mm estribo + 20mm margin)
 // x0 measured from center of first pata. Positive = right.
 
+// ===== PLANO DE LA MESA MP70/MP80 =====
+// ÚNICO lugar donde se decide qué piezas lleva la mesa y dónde van.
+// BOM, layout, tarjetas y textos del PDF leen de acá; no recalculan nada.
+// Devuelve las piezas de UNA línea de correas (norte y sur son iguales).
+//   patas:   [{x}]  centro de cada pata (mm, desde P1)
+//   correas: [{x1,x2,len,extremo,voladizo}]  de izquierda a derecha
+function mpPiezas(nPatas, leftLen, rightLen){
+  const L=leftLen||2000, R=rightLen||2000;
+  const patas=[];
+  for(let j=0;j<nPatas;j++) patas.push({x:j*MP_PATA_SPACING});
+  const correas=[];
+  const nSpans=nPatas-1;
+  if(nSpans===1){
+    // 1 solo tramo (2 patas): una sola correa por línea, con voladizo de un solo lado.
+    const len=Math.max(L,R);
+    const x1=-(L-2000-MP_GAP);
+    correas.push({x1, x2:MP_PATA_SPACING+(R-2000-MP_GAP), len, extremo:true, voladizo:len>2000});
+  } else {
+    for(let sp=0;sp<nSpans;sp++){
+      const izq=sp===0, der=sp===nSpans-1;
+      const len=izq?L:der?R:2000;
+      const a=sp*MP_PATA_SPACING, b=(sp+1)*MP_PATA_SPACING;
+      // Cada correa va de gap a gap (4mm del centro de pata); las de extremo se miden desde su gap interno.
+      const x1=izq?b-MP_GAP-len:a+MP_GAP;
+      const x2=der?a+MP_GAP+len:b-MP_GAP;
+      correas.push({x1,x2,len,extremo:izq||der,voladizo:(izq||der)&&len>2000});
+    }
+  }
+  return {patas, correas};
+}
+
+// Texto corto del largo de correas extremo (tarjeta de configuración)
+function mpCorreaCorto(cfg){
+  const c=cfg.correas;
+  return c.length===1 ? `${c[0].len}` : `${c[0].len}/${c[c.length-1].len}`;
+}
+
 function mpGetUsableRange(panelQty, panelW, nPatas, leftLen, rightLen){
   const totalPanelLen = panelQty*panelW + (panelQty-1)*PANEL_GAP;
   const innerLen = (nPatas-1)*MP_PATA_SPACING;
 
-  const tipL = leftLen  - 2000 - MP_GAP;  // physical tip distance, left pata center
-  const tipR = rightLen - 2000 - MP_GAP;  // physical tip distance, right pata center
+  // Bordes físicos de la estructura = punta de la primera y última correa del plano
+  const {correas} = mpPiezas(nPatas, leftLen, rightLen);
+  const leftEdge  = correas[0].x1;
+  const rightEdge = correas[correas.length-1].x2;
 
-  const leftEdge  = -tipL;
-  const rightEdge = innerLen + tipR;
+  const tipL = -leftEdge;            // physical tip distance, left pata center
+  const tipR = rightEdge - innerLen; // physical tip distance, right pata center
 
   const voladizoL = tipL - MP_PATA_HALF;  // informational
   const voladizoR = tipR - MP_PATA_HALF;  // informational
@@ -1498,8 +1544,9 @@ function mpCalcConfigs(panelQty, panelW){
       const rng = mpGetUsableRange(panelQty, panelW, nPatas, L, R);
       if(!rng) continue;
       const {xMin,xMax,totalPanelLen,innerLen,leftEdge,rightEdge,voladizoL,voladizoR} = rng;
-      const desc = nPatas===2
-        ? `Correa única ${Math.max(L,R)}mm — ` + (L===R ? 'sin voladizo' : `voladizo ${Math.round(Math.max(voladizoL,voladizoR))}mm ${R>L?'der':'izq'}`)
+      const {patas,correas} = mpPiezas(nPatas, L, R);
+      const desc = correas.length===1
+        ? `Correa única ${correas[0].len}mm — ` + (L===R ? 'sin voladizo' : `voladizo ${Math.round(Math.max(voladizoL,voladizoR))}mm ${R>L?'der':'izq'}`)
         : mpCorreaLabel(L,R);
 
       // ── CENTRADO ──
@@ -1514,7 +1561,7 @@ function mpCalcConfigs(panelQty, panelW){
           grpC.push({key,nPatas,nSpans:nPatas-1,leftLen:L,rightLen:R,x0:r.x0,unions:r.unions,
             interferences:r.interferences,desc,posLabel:isCentered?'Centrado':'Desplazado',
             offsetL,offsetR,totalPanelLen,innerLen,leftEdge,rightEdge,voladizoL,voladizoR,
-            group:'centrado',isCentered,isMP:true});
+            group:'centrado',isCentered,isMP:true,patas,correas});
         }
       }
 
@@ -1528,7 +1575,7 @@ function mpCalcConfigs(panelQty, panelW){
           grpE.push({key,nPatas,nSpans:nPatas-1,leftLen:L,rightLen:R,x0:r.x0,unions:r.unions,
             interferences:r.interferences,desc,posLabel:'',
             offsetL,offsetR,totalPanelLen,innerLen,leftEdge,rightEdge,voladizoL,voladizoR,
-            group:'extremo',isCentered:false,isMP:true});
+            group:'extremo',isCentered:false,isMP:true,patas,correas});
         }
       }
     }
@@ -1777,7 +1824,7 @@ function renderConfigs(configs){
       </div>`;
       // Middle stat: extensors for MPC/T54, correa length for MP
       const midStat = cfg.isMP
-        ? `<div class="stat"><div class="stat-val" style="font-size:11px">${cfg.nSpans===1 ? Math.max(cfg.leftLen||2000,cfg.rightLen||2000) : `${cfg.leftLen||2000}/${cfg.rightLen||2000}`}</div><div class="stat-lbl">Correa ext</div></div>`
+        ? `<div class="stat"><div class="stat-val" style="font-size:11px">${mpCorreaCorto(cfg)}</div><div class="stat-lbl">Correa ext</div></div>`
         : `<div class="stat"><div class="stat-val">${extCount}</div><div class="stat-lbl">Extensores</div></div>`;
       div.innerHTML=`
         <div class="config-title">${cfg.desc}</div>
@@ -1900,27 +1947,13 @@ function buildBOM(cfg,structType,panelQty,panelFrame,panelW,rows){
   add(PATA_BY_STRUCT[structType],cfg.nPatas);
 
   if(isMP){
-    // MP70/MP80: 2 correa lines (north+south), each with:
-    //   - (nSpans-1) internal correas (always 2000mm) if nSpans>1, wait:
-    //   Actually nSpans = nPatas-1 total spans.
-    //   End spans (2 total, one each side) use endCorreaLen.
-    //   Middle spans (nSpans-2) use 2000mm internal correas.
-    //   If nSpans==1 (2 patas): both sides are end spans, so 1 end correa that spans the whole thing.
+    // MP70/MP80: se cuentan las correas del plano (mpPiezas). Norte y sur son iguales → ×2.
+    // Primero las de extremo y después las internas (orden de filas en la tabla).
     const baseType=(structType==='MP70F')?'MP70':(structType==='MP80F')?'MP80':structType;
     const correaByLen=baseType==='MP70'?MP70_CORREA_BY_LEN:MP80_CORREA_BY_LEN;
-    const leftLen=cfg.leftLen||2000;
-    const rightLen=cfg.rightLen||2000;
     const nLines=2; // north + south
-    if(cfg.nSpans===1){
-      // Only 1 span: una sola correa por línea (voladizo de un solo lado). El otro lado vale 2000.
-      add(correaByLen[Math.max(leftLen,rightLen)], nLines);
-    } else {
-      // Left end correa + right end correa + (nSpans-2) internal correas per line
-      add(correaByLen[leftLen], nLines);
-      add(correaByLen[rightLen], nLines);
-      const nInternal=cfg.nSpans-2;
-      if(nInternal>0) add(correaByLen[2000], nInternal*nLines);
-    }
+    const correas=[...cfg.correas.filter(c=>c.extremo),...cfg.correas.filter(c=>!c.extremo)];
+    correas.forEach(c=>add(correaByLen[c.len], nLines));
     // Lateral clamps: 4 total (2 per line × 2 lines) — one at each end of panel array
     const lateralCode=(structType==='MP70'||structType==='MP70F')
       ? LATERAL_BY_FRAME[panelFrame]
@@ -2389,8 +2422,9 @@ function setFichaPedido(numTxt){
 function descConfigPDF(cfg){
   let correa=cfg.desc; // MPC/T54: extensores
   if(cfg.isMP){
-    const L=cfg.leftLen||2000, R=cfg.rightLen||2000;
-    correa = cfg.nSpans===1 ? `Correa única ${Math.max(L,R)}mm`
+    // Largos tomados del plano (mpPiezas)
+    const c=cfg.correas, L=c[0].len, R=c[c.length-1].len;
+    correa = c.length===1 ? `Correa única ${L}mm`
       : L===R ? `Correas extremo ${L}mm`
       : `Correa izq ${L}mm / der ${R}mm`;
   }
@@ -2689,42 +2723,27 @@ function renderLayoutMP(cfg,panelQty,panelW){
   let s=`<defs><marker id="arr" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#0073BB"/></marker></defs>`;
 
   // Non-usable zones (±65mm per pata) — mirrored: cx is center, half-width same
-  for(let j=0;j<cfg.nPatas;j++){
-    const cx=px(j*MP_PATA_SPACING);
+  cfg.patas.forEach(p=>{
+    const cx=px(p.x);
     const zw=MP_PATA_HALF*2*scale;
     s+=`<rect x="${(cx-MP_PATA_HALF*scale).toFixed(1)}" y="${TOP-8}" width="${zw.toFixed(1)}" height="${totH+16}" fill="rgba(185,28,28,0.12)"/>`;
-  }
+  });
 
-  // Correas: draw each span separately with gap at patas
-  for(let sp=0;sp<cfg.nSpans;sp++){
-    const isEndLeft = sp===0;
-    const isEndRight = sp===cfg.nSpans-1;
-    // 1 solo tramo (2 patas): una sola correa, arranca en el gap de una pata y vuela del otro lado
-    const single = cfg.nSpans===1;
-    const correaLen = single ? Math.max(cfg.leftLen||2000, cfg.rightLen||2000)
-      : isEndLeft ? (cfg.leftLen||2000) : isEndRight ? (cfg.rightLen||2000) : 2000;
-    // Correa goes from gap of left pata to gap of right pata (or tip if end)
-    const leftPataCenter = sp*MP_PATA_SPACING;
-    const rightPataCenter = (sp+1)*MP_PATA_SPACING;
-    // inner end: gap 4mm from pata center; end correa length measured from that gap
-    const x1mm = single ? -((cfg.leftLen||2000) - 2000 - MP_GAP)
-      : isEndLeft ? rightPataCenter - MP_GAP - correaLen : leftPataCenter + MP_GAP;
-    const x2mm = single ? MP_PATA_SPACING + ((cfg.rightLen||2000) - 2000 - MP_GAP)
-      : isEndRight ? leftPataCenter + MP_GAP + correaLen : rightPataCenter - MP_GAP;
+  // Correas: se dibujan las del plano (mpPiezas), sin recalcular posiciones ni largos
+  cfg.correas.forEach(c=>{
     // With mirrored px(), x1>x2 so use min/max
-    const px1=Math.min(px(x1mm),px(x2mm)), px2=Math.max(px(x1mm),px(x2mm));
-    const hasVoladizo = (isEndLeft && correaLen>2000) || (isEndRight && correaLen>2000);
-    const col = hasVoladizo ? '#1D9E75' : '#9CA3AF';
-    const layer = hasVoladizo ? 'correa-ext' : 'correa';
+    const px1=Math.min(px(c.x1),px(c.x2)), px2=Math.max(px(c.x1),px(c.x2));
+    const col = c.voladizo ? '#1D9E75' : '#9CA3AF';
+    const layer = c.voladizo ? 'correa-ext' : 'correa';
     s+=`<rect data-layer="${layer}" x="${px1.toFixed(1)}" y="${r1}" width="${(px2-px1).toFixed(1)}" height="${RAIL_THICK}" fill="${col}" rx="2"/>`;
     s+=`<rect data-layer="${layer}" x="${px1.toFixed(1)}" y="${r2}" width="${(px2-px1).toFixed(1)}" height="${RAIL_THICK}" fill="${col}" rx="2"/>`;
     // Label on end correas showing their length
-    if((isEndLeft||isEndRight) && (px2-px1)>30){
+    if(c.extremo && (px2-px1)>30){
       const lx=(px1+px2)/2;
       const ly=r1-6;
-      s+=`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Montserrat,sans-serif" font-size="8" fill="${hasVoladizo?'#1D9E75':'#6B7280'}" font-weight="700">${correaLen}mm</text>`;
+      s+=`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-family="Montserrat,sans-serif" font-size="8" fill="${c.voladizo?'#1D9E75':'#6B7280'}" font-weight="700">${c.len}mm</text>`;
     }
-  }
+  });
 
   // Panels — with mirrored px(), ppx is the RIGHT edge of the panel; subtract pw to get left edge
   for(let p=0;p<panelQty;p++){
@@ -2738,9 +2757,10 @@ function renderLayoutMP(cfg,panelQty,panelW){
 
   // Patas — mirrored: pata j visually = nPatas-1-j from left
   const PATA_W=8;
-  for(let j=0;j<cfg.nPatas;j++){
-    const cx=px(j*MP_PATA_SPACING);
-    const pataLabel=cfg.nPatas-j; // P1 at right (voladizo side) maps to visual left after mirror? No:
+  const nP=cfg.patas.length;
+  cfg.patas.forEach((p,j)=>{
+    const cx=px(p.x);
+    const pataLabel=nP-j; // P1 at right (voladizo side) maps to visual left after mirror? No:
     // After mirror: j=0 (P1, leftmost in mm) → cx is rightmost pixel
     // j=nPatas-1 (last pata) → cx is leftmost pixel
     // So visually left to right: Pn, Pn-1, ..., P1
@@ -2749,15 +2769,16 @@ function renderLayoutMP(cfg,panelQty,panelW){
     s+=`<rect data-layer="pata" x="${(cx-PATA_W/2).toFixed(1)}" y="${TOP-8}" width="${PATA_W}" height="${totH+16}" fill="#0073BB" opacity="0.85"/>`;
     const cy=TOP+totH+22;
     s+=`<circle data-layer="pata" cx="${cx.toFixed(1)}" cy="${cy}" r="13" fill="#0073BB"/>`;
-    s+=`<text data-layer="pata" x="${cx.toFixed(1)}" y="${(cy+4).toFixed(1)}" text-anchor="middle" font-family="Montserrat,sans-serif" font-size="9" fill="white" font-weight="800">P${cfg.nPatas-j}</text>`;
-    if(j<cfg.nPatas-1){
-      const cxNext=px((j+1)*MP_PATA_SPACING);
+    s+=`<text data-layer="pata" x="${cx.toFixed(1)}" y="${(cy+4).toFixed(1)}" text-anchor="middle" font-family="Montserrat,sans-serif" font-size="9" fill="white" font-weight="800">P${pataLabel}</text>`;
+    if(j<nP-1){
+      const xNext=cfg.patas[j+1].x;
+      const cxNext=px(xNext);
       const mx=(cx+cxNext)/2; // midpoint between this pata and next (in pixel space)
-      s+=`<text x="${mx.toFixed(1)}" y="${(TOP-20).toFixed(1)}" text-anchor="middle" font-family="Montserrat,sans-serif" font-size="9" fill="#6B7280" font-weight="600">2008 mm</text>`;
+      s+=`<text x="${mx.toFixed(1)}" y="${(TOP-20).toFixed(1)}" text-anchor="middle" font-family="Montserrat,sans-serif" font-size="9" fill="#6B7280" font-weight="600">${xNext-p.x} mm</text>`;
       s+=`<line x1="${(cx-5).toFixed(1)}" y1="${(TOP-14).toFixed(1)}" x2="${(mx+22).toFixed(1)}" y2="${(TOP-14).toFixed(1)}" stroke="#D1D5DB" stroke-width="0.75"/>`;
       s+=`<line x1="${(mx-22).toFixed(1)}" y1="${(TOP-14).toFixed(1)}" x2="${(cxNext+5).toFixed(1)}" y2="${(TOP-14).toFixed(1)}" stroke="#D1D5DB" stroke-width="0.75"/>`;
     }
-  }
+  });
 
   // Central clamps — drawn AFTER patas so they appear on top
   const CW=5,CE=5;
